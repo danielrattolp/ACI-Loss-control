@@ -70,6 +70,9 @@ const HITO_LABEL = Object.fromEntries(HITO_CATALOG.map(h => [h.id, h.label]));
 const SLOT_COUNT = 20;
 
 const MODULE_META = {
+  'certificado-piloto': { label: 'Certificado (borrador)', icon: '📄' },
+  'auditoria-piloto': { label: 'Auditoría ACI', icon: '✅' },
+  'preinforme-piloto': { label: 'Preinforme', icon: '📋' },
   // Nuevos módulos
   'datos-origen':        { label: 'Datos de Origen',      icon: '📦' },
   'ullage-arribo':       { label: 'Ullage Arribo',        icon: '📐' },
@@ -338,6 +341,12 @@ const CHECKLIST_LIGHTER = [
 ];
 
 // ===== STATE =====
+const ACI_NOM_PILOT = typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('piloto') === '1';
+const ACI_OPS_KEY = ACI_NOM_PILOT ? 'aci_pilot_ops_v1' : 'aci_ops';
+const ACI_COUNTERS_KEY = ACI_NOM_PILOT ? 'aci_pilot_counters_v1' : 'aci_counters';
+function aciFetch(...args) {
+  return ACI_NOM_PILOT ? Promise.resolve(new Response(null, { status: 503 })) : fetch(...args);
+}
 let state = {
   view: 'home',
   currentOpId: null,
@@ -351,39 +360,42 @@ let state = {
 
 // ===== STORAGE =====
 function loadOps() {
-  try { return JSON.parse(localStorage.getItem('aci_ops') || '[]'); } catch { return []; }
+  try { return JSON.parse(localStorage.getItem(ACI_OPS_KEY) || '[]'); } catch { return []; }
 }
 function saveOps(ops) {
-  try { localStorage.setItem('aci_ops', JSON.stringify(ops)); } catch(e) {
+  try { localStorage.setItem(ACI_OPS_KEY, JSON.stringify(ops)); } catch(e) {
     if (e.name === 'QuotaExceededError' || e.code === 22) alert('Almacenamiento local lleno. Las fotos se guardan en el servidor pero pueden perderse al recargar. Elimina imágenes antiguas o exporta la operación.');
   }
-  fetch('/api/ops', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-ACI-Session': _aciSessionToken() }, body: JSON.stringify(ops) }).catch(() => {});
+  if (ACI_NOM_PILOT) return;
+  aciFetch('/api/ops', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-ACI-Session': _aciSessionToken() }, body: JSON.stringify(ops) }).catch(() => {});
 }
 function loadCounters() {
-  try { return JSON.parse(localStorage.getItem('aci_counters') || '{}'); } catch { return {}; }
+  try { return JSON.parse(localStorage.getItem(ACI_COUNTERS_KEY) || '{}'); } catch { return {}; }
 }
 function saveCounters(c) {
-  localStorage.setItem('aci_counters', JSON.stringify(c));
-  fetch('/api/counters', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(c) }).catch(() => {});
+  localStorage.setItem(ACI_COUNTERS_KEY, JSON.stringify(c));
+  if (ACI_NOM_PILOT) return;
+  aciFetch('/api/counters', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(c) }).catch(() => {});
 }
 
 // Al iniciar: carga desde servidor y sincroniza localStorage
 async function syncFromServer() {
+  if (ACI_NOM_PILOT) return;
   try {
     const [opsRes, cntRes] = await Promise.all([
-      fetch('/api/ops', { headers: { 'X-ACI-Session': _aciSessionToken() } }),
-      fetch('/api/counters')
+      aciFetch('/api/ops', { headers: { 'X-ACI-Session': _aciSessionToken() } }),
+      aciFetch('/api/counters')
     ]);
     if (opsRes.ok) {
       const ops = await opsRes.json();
       if (Array.isArray(ops) && ops.length > 0) {
-        localStorage.setItem('aci_ops', JSON.stringify(ops));
+        localStorage.setItem(ACI_OPS_KEY, JSON.stringify(ops));
       }
     }
     if (cntRes.ok) {
       const cnt = await cntRes.json();
       if (cnt && Object.keys(cnt).length > 0) {
-        localStorage.setItem('aci_counters', JSON.stringify(cnt));
+        localStorage.setItem(ACI_COUNTERS_KEY, JSON.stringify(cnt));
       }
     }
   } catch (_) {}
@@ -414,21 +426,21 @@ function _writeLocal(op) {
   const ops = loadOps();
   const idx = ops.findIndex(o => o.id === op.id);
   if (idx >= 0) ops[idx] = op; else ops.unshift(op);
-  try { localStorage.setItem('aci_ops', JSON.stringify(ops)); }
+  try { localStorage.setItem(ACI_OPS_KEY, JSON.stringify(ops)); }
   catch(e) { if (e.name === 'QuotaExceededError' || e.code === 22)
     alert('Almacenamiento local lleno. Elimina imágenes antiguas o exporta la operación.'); }
 }
 function _bumpLocalVersion(id, v) {
   const ops = loadOps();
   const o = ops.find(x => x.id === id);
-  if (o) { o._v = v; try { localStorage.setItem('aci_ops', JSON.stringify(ops)); } catch(_){} }
+  if (o) { o._v = v; try { localStorage.setItem(ACI_OPS_KEY, JSON.stringify(ops)); } catch(_){} }
 }
 function _applyServerOp(fresh) {
   if (!fresh || !fresh.id) return;
   const ops = loadOps();
   const idx = ops.findIndex(o => o.id === fresh.id);
   if (idx >= 0) ops[idx] = fresh; else ops.unshift(fresh);
-  try { localStorage.setItem('aci_ops', JSON.stringify(ops)); } catch(_){}
+  try { localStorage.setItem(ACI_OPS_KEY, JSON.stringify(ops)); } catch(_){}
   if (state.currentOpId === fresh.id) render();
 }
 function _flushSave(id) {
@@ -440,7 +452,7 @@ function _flushSave(id) {
   // usar la versión más fresca conocida localmente
   const stored = loadOps().find(o => o.id === id);
   if (stored && stored._v != null) op._v = stored._v;
-  fetch('/api/ops', { method: 'PUT',
+  aciFetch('/api/ops', { method: 'PUT',
     headers: { 'Content-Type': 'application/json', 'X-ACI-Session': _aciSessionToken() },
     body: JSON.stringify(op) })
     .then(async res => {
@@ -463,6 +475,7 @@ function _flushSave(id) {
 }
 function saveOp(op) {
   _writeLocal(op);                 // inmediato: UI y localStorage
+  if (ACI_NOM_PILOT) return;
   _pendingSaves[op.id] = op;       // encolar para el servidor
   clearTimeout(_saveTimers[op.id]);
   _saveTimers[op.id] = setTimeout(() => _flushSave(op.id), 350);  // debounce
@@ -839,7 +852,7 @@ function buildLayout() {
   return `
     <div class="topbar">
       <span class="topbar-logo" style="cursor:pointer" data-action="go-home">ACI<span> Loss Control</span></span>
-      <span class="topbar-tagline">Sistema Operacional</span>
+      <span class="topbar-tagline">Sistema Operacional${ACI_NOM_PILOT ? " · PILOTO AISLADO" : ""}</span>
       <div class="topbar-spacer"></div>
       <button class="topbar-btn" data-action="open-new-op">+ Nueva Operación</button>
     </div>
@@ -857,7 +870,7 @@ function buildSidebar(ops, currentOp) {
   return `
     <div class="sidebar">
       <div style="padding:12px 10px 4px">
-        <div class="sidebar-item ${state.view==='consultor'?'active':''}" data-action="open-consultor">
+        ${ACI_NOM_PILOT ? '<div class="sidebar-item" data-action="go-home">Operaciones de prueba</div>' : `<div class="sidebar-item ${state.view==='consultor'?'active':''}" data-action="open-consultor">
           <span class="icon">🤖</span> Consultor IA
         </div>
         <div class="sidebar-item ${state.view==='home'&&!currentOp?'active':''}" data-action="go-home">
@@ -874,7 +887,7 @@ function buildSidebar(ops, currentOp) {
         </div>
         <div class="sidebar-item ${state.view==='fleet'?'active':''}" data-action="open-fleet">
           <span class="icon">📈</span> Inteligencia de Flota
-        </div>
+        </div>`}
       </div>
       <div class="sidebar-section" style="margin-top:8px">Operaciones</div>
       <div style="padding:0 12px 8px">
@@ -1495,7 +1508,7 @@ async function chatSend() {
   scrollChatToBottom();
 
   try {
-    const res = await fetch('/api/consultar', {
+    const res = await aciFetch('/api/consultar', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-ACI-Session': _aciSessionToken() },
       body: JSON.stringify({ messages: state.chatHistory }),
@@ -1604,7 +1617,7 @@ function _empPost(payload, resultId) {
   const box = document.getElementById(resultId);
   const tok = _aciSessionToken();
   if (box) box.innerHTML = '<span style="color:var(--muted)">Guardando…</span>';
-  fetch('/api/empresas', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-ACI-Session': tok }, body: JSON.stringify(payload) })
+  aciFetch('/api/empresas', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-ACI-Session': tok }, body: JSON.stringify(payload) })
     .then(r => r.json().then(d => ({ ok: r.ok, d })))
     .then(({ ok, d }) => {
       if (ok && d.ok) {
@@ -1621,7 +1634,7 @@ function _empPost(payload, resultId) {
 function loadEmpresasList() {
   const el = document.getElementById('empresas-list'); if (!el) return;
   const tok = _aciSessionToken();
-  fetch('/api/empresas?_t=' + encodeURIComponent(tok), { headers: { 'X-ACI-Session': tok } })
+  aciFetch('/api/empresas?_t=' + encodeURIComponent(tok), { headers: { 'X-ACI-Session': tok } })
     .then(r => r.json()).then(d => {
       const emps = Object.values(d.empresas || {});
       if (!emps.length) { el.innerHTML = '<div style="color:var(--muted);font-size:12px">Sin empresas registradas aún.</div>'; return; }
@@ -1657,7 +1670,7 @@ function submitAddContact(empresaId) {
   if (!name || !email || password.length < 6) { if (msg) { msg.style.color = '#e57373'; msg.textContent = 'Completá nombre, email y contraseña (mín. 6).'; } return; }
   const tok = _aciSessionToken();
   if (msg) { msg.style.color = 'var(--muted)'; msg.textContent = 'Agregando…'; }
-  fetch('/api/empresas', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-ACI-Session': tok }, body: JSON.stringify({ action: 'add_contact', empresa_id: empresaId, contact: { name, email, password } }) })
+  aciFetch('/api/empresas', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-ACI-Session': tok }, body: JSON.stringify({ action: 'add_contact', empresa_id: empresaId, contact: { name, email, password } }) })
     .then(r => r.json().then(d => ({ ok: r.ok, d })))
     .then(({ ok, d }) => {
       if (ok && d.ok) { if (msg) { msg.style.color = '#66bb6a'; msg.textContent = '✓ Contacto agregado.'; } loadEmpresasList(); }
@@ -1666,14 +1679,14 @@ function submitAddContact(empresaId) {
 }
 function toggleContactAlerts(email, currentlyOn) {
   const tok = _aciSessionToken();
-  fetch('/api/empresas', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-ACI-Session': tok }, body: JSON.stringify({ action: 'set_alerts', email: email.toLowerCase(), enabled: !currentlyOn }) })
+  aciFetch('/api/empresas', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-ACI-Session': tok }, body: JSON.stringify({ action: 'set_alerts', email: email.toLowerCase(), enabled: !currentlyOn }) })
     .then(r => r.json()).then(d => { if (d.ok) loadEmpresasList(); else alert(d.error || 'Error'); })
     .catch(() => alert('Error de conexión.'));
 }
 function deleteContact(email, name) {
   if (!confirm('¿Eliminar el contacto ' + (name || email) + '? Perderá el acceso al portal. Esta acción no se puede deshacer.')) return;
   const tok = _aciSessionToken();
-  fetch('/api/empresas', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-ACI-Session': tok }, body: JSON.stringify({ action: 'delete_contact', email: email.toLowerCase() }) })
+  aciFetch('/api/empresas', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-ACI-Session': tok }, body: JSON.stringify({ action: 'delete_contact', email: email.toLowerCase() }) })
     .then(r => r.json()).then(d => { if (d.ok) loadEmpresasList(); else alert(d.error || 'Error'); })
     .catch(() => alert('Error de conexión.'));
 }
@@ -1682,7 +1695,7 @@ function resetContactPass(email) {
   if (p === null) return;
   if (p.trim().length < 6) { alert('La contraseña debe tener al menos 6 caracteres.'); return; }
   const tok = _aciSessionToken();
-  fetch('/api/empresas', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-ACI-Session': tok }, body: JSON.stringify({ action: 'reset_password', email: email.toLowerCase(), password: p.trim() }) })
+  aciFetch('/api/empresas', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-ACI-Session': tok }, body: JSON.stringify({ action: 'reset_password', email: email.toLowerCase(), password: p.trim() }) })
     .then(r => r.json()).then(d => { alert(d.ok ? '✓ Contraseña actualizada. El cliente ya puede entrar con ella.' : (d.error || 'Error')); })
     .catch(() => alert('Error de conexión.'));
 }
@@ -1874,8 +1887,9 @@ function photoSrc(p) {
 }
 // uploadPhoto: sube el base64 a Blob y devuelve la url privada, o null si falla.
 async function uploadPhoto(base64, name, contentType) {
+  if (ACI_NOM_PILOT) return null;
   try {
-    const res = await fetch('/api/upload', {
+    const res = await aciFetch('/api/upload', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-ACI-Session': _aciSessionToken() },
       body: JSON.stringify({ filename: name || 'foto.jpg', contentType: contentType || 'image/jpeg', dataBase64: base64 })
@@ -1938,7 +1952,7 @@ async function photoBase64(p) {
   if (p.data && p.data.includes(',')) return p.data.split(',')[1];
   if (p.url) {
     try {
-      const res = await fetch(photoSrc(p));
+      const res = await aciFetch(photoSrc(p));
       const blob = await res.blob();
       return await new Promise(r => {
         const fr = new FileReader();
@@ -1956,7 +1970,7 @@ async function loadClientsList() {
   if (!el) return;
   try {
     const tok = _aciSessionToken();
-    const res = await fetch(`/api/clients?_t=${encodeURIComponent(tok)}`, { headers: { 'X-ACI-Session': tok } });
+    const res = await aciFetch(`/api/clients?_t=${encodeURIComponent(tok)}`, { headers: { 'X-ACI-Session': tok } });
     if (!res.ok) {
       let msg = 'Error al cargar';
       try { const d = await res.json(); if (d.auth_configured === false) msg = 'Error de configuración del servidor (AUTH_TOKEN)'; } catch(e) {}
@@ -2144,6 +2158,7 @@ function buildModalNewOp1() {
             <div class="progress-step active">1. Datos generales</div>
             <div class="progress-step">2. Tipo de operación</div>
           </div>
+          ${ACI_NOM_PILOT && !d.editOpId ? aciPilotIntakePanel(d) : ''}
 
           <div class="form-section">
             <div class="form-section-title">Identificación</div>
@@ -2316,7 +2331,7 @@ async function createEmpresaInline(idx) {
   msg.style.color='var(--muted)'; msg.textContent='Creando empresa…';
   const tok = _aciSessionToken();
   try {
-    const res = await fetch('/api/empresas' + (tok ? '?_t='+encodeURIComponent(tok) : ''), {
+    const res = await aciFetch('/api/empresas' + (tok ? '?_t='+encodeURIComponent(tok) : ''), {
       method: 'POST',
       headers: {'Content-Type':'application/json', ...(tok ? {'X-ACI-Session': tok} : {})},
       body: JSON.stringify({ action:'create', razon_social: razon, rut, contact:{ name, email, password: pass } })
@@ -2370,7 +2385,7 @@ function buildModalNewOp2() {
             <div class="progress-step done">1. Datos generales</div>
             <div class="progress-step active">2. Estructura</div>
           </div>
-          <p style="font-size:13px;color:var(--muted);margin-bottom:20px">Elige un inicio rápido o arma tu operación desde cero con los módulos que necesites.</p>
+          ${ACI_NOM_PILOT ? aciPilotModuleSelection(d) : `<p style="font-size:13px;color:var(--muted);margin-bottom:20px">Elige un inicio rápido o arma tu operación desde cero con los módulos que necesites.</p>
 
           <div style="font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.08em;margin-bottom:10px">Tipo de operación</div>
           <div class="type-cards">
@@ -2393,7 +2408,7 @@ function buildModalNewOp2() {
                 <input type="checkbox" id="opt-${k}" ${d['opt_'+k]===false?'':'checked'} onchange="state.modalData['opt_${k}']=this.checked">
                 ${label}
               </label>`).join('')}
-          </div>
+          </div>`}
         </div>
         <div class="modal-footer">
           <button class="btn btn-secondary" data-action="modal-back">← Anterior</button>
@@ -2527,6 +2542,9 @@ function buildModuleContentInner(data, mod, ctx) {
 
   let html = '';
   // Nuevos módulos
+  if (ACI_NOM_PILOT && mod === 'certificado-piloto') return aciPilotCertPanel(getOp(ctx.opId)||{});
+  if (ACI_NOM_PILOT && mod === 'auditoria-piloto') return aciPilotAuditPanel(data,ctxStr);
+  if (ACI_NOM_PILOT && mod === 'preinforme-piloto') return aciPilotPreReport(getOp(ctx.opId)||{});
   if (mod === 'datos-origen')                                             html = buildDatosOrigen(data, ctxStr);
   else if (mod === 'ullage-arribo' || mtype === 'ullage-ini' || mtype === 'ullage-fin') html = buildUllageArribo(data, mod, ctxStr);
   else if (mod === 'vef-comparativo')                                     html = buildVEFComparativo(data, ctxStr);
@@ -2559,7 +2577,7 @@ function buildModuleContentInner(data, mod, ctx) {
   }
 
   // Consultor IA solo en Datos de Origen (el Reporte Evolutivo tiene su propio análisis integral).
-  if (mod === 'datos-origen') html += buildModuleIAPanel(data, mod, ctx, ctxStr);
+  if (mod === 'datos-origen') html += ACI_NOM_PILOT ? aciPilotOriginPanel(data,ctxStr) : buildModuleIAPanel(data, mod, ctx, ctxStr);
   return html;
 }
 
@@ -3445,7 +3463,7 @@ function buildAmspecUllageSection(ud, ctx, sub, uid) {
   </tr>`;
   return `
     <div class="card">
-      <div class="card-title">📄 Cargar Ullage desde Excel (plantilla AMSPEC)</div>
+      <div class="card-title">📄 Cargar Ullage desde Excel</div>
       <div style="font-size:11px;color:var(--muted);margin-bottom:8px">Subí el <b>.xlsx</b> del Vessel Ullage Report y lo replico (tanques + summary).</div>
       <input type="file" accept=".xlsx,.xls" style="font-size:12px" onchange="ullageUploadExcel(this, '${ctx}', 'ull-upl-${uid}', '${sub}')">
       <span id="ull-upl-${uid}" style="font-size:11px;margin-left:10px"></span>
@@ -3853,7 +3871,7 @@ function buildUllageArribo(d, mod, ctx) {
     </div>` : ''}
 
     <div class="card">
-      <div class="card-title">📄 Cargar Ullage desde Excel (plantilla AMSPEC)</div>
+      <div class="card-title">📄 Cargar Ullage desde Excel</div>
       <div style="font-size:11px;color:var(--muted);margin-bottom:8px">Subí el <b>.xlsx</b> del Vessel Ullage Report y replico exactamente el encabezado, los tanques y el summary a este módulo.</div>
       <input type="file" accept=".xlsx,.xls" style="font-size:12px" onchange="ullageUploadExcel(this, '${ctx}', 'ull-upl-msg-${mod}')">
       <span id="ull-upl-msg-${mod}" style="font-size:11px;margin-left:10px"></span>
@@ -7601,7 +7619,7 @@ function lopAI(ctxStr, idx, btn) {
     + `Dirigida a: ${l.to||'—'} · Emitida por: ${l.by||'ACI Loss Control'} · Fecha: ${l.date||new Date().toISOString().slice(0,10)}.\n\n`
     + `Estructura: encabezado con fecha, partes y referencia de la operación; cuerpo formal describiendo objetivamente la discrepancia; reserva expresa de derechos de todas las partes; cierre con firma del inspector. En español, tono profesional marítimo, conciso. No inventes cifras ni hechos que no te di.`;
   btn.disabled = true; btn.textContent = '⏳ Redactando…';
-  fetch('/api/consultar', { method:'POST', headers:{'Content-Type':'application/json','X-ACI-Session':_aciSessionToken()}, body: JSON.stringify({ messages:[{role:'user',content:prompt}] }) })
+  aciFetch('/api/consultar', { method:'POST', headers:{'Content-Type':'application/json','X-ACI-Session':_aciSessionToken()}, body: JSON.stringify({ messages:[{role:'user',content:prompt}] }) })
     .then(r => r.json()).then(res => {
       if (res.reply) { ref.data.letters[idx].body = res.reply; ref.save(); render(); }
       else { btn.disabled = false; btn.textContent = '✍️ Redactar con IA'; alert(res.error || 'Error del servidor.'); }
@@ -7715,7 +7733,10 @@ function handleClick(e) {
   // Only close modal when clicking the overlay itself, not elements inside the modal panel
   if (a === 'close-modal-bg' && e.target.closest('[data-stop-propagation]')) return;
 
-  if (a === 'go-home') { state.view='home'; state.currentOpId=null; render(); }
+  if (ACI_NOM_PILOT && ['toggle-alerts','open-clientes','open-consultor','open-alertas','open-fleet','open-kb','open-module-picker'].includes(a)) return;
+  if (a === 'aci-nom-sample' && ACI_NOM_PILOT) {const t=document.getElementById('aci-nom-paste');if(t)t.value=ACI_PILOT_SAMPLE;}
+  else if (a === 'aci-nom-parse' && ACI_NOM_PILOT) aciPilotApplyNomination();
+  else if (a === 'go-home') { state.view='home'; state.currentOpId=null; render(); }
   else if (a === 'open-consultor') { state.view='consultor'; state.currentOpId=null; render(); }
   else if (a === 'open-clientes') { state.view='clientes'; state.currentOpId=null; render(); setTimeout(loadEmpresasList, 50); }
   else if (a === 'empresa-lookup') {
@@ -7725,7 +7746,7 @@ function handleClick(e) {
     if (!rutValid(rut)) { box.innerHTML = '<div style="color:#e57373;font-size:12px;margin-top:8px">RUT inválido. Revisá el dígito verificador.</div>'; return; }
     box.innerHTML = '<div style="color:var(--muted);font-size:12px;margin-top:8px">Buscando…</div>';
     const tok = _aciSessionToken();
-    fetch('/api/empresas', { method:'POST', headers:{'Content-Type':'application/json','X-ACI-Session':tok}, body: JSON.stringify({ action:'lookup', rut }) })
+    aciFetch('/api/empresas', { method:'POST', headers:{'Content-Type':'application/json','X-ACI-Session':tok}, body: JSON.stringify({ action:'lookup', rut }) })
       .then(r => r.json()).then(d => {
         if (!d.valid) { box.innerHTML = '<div style="color:#e57373;font-size:12px;margin-top:8px">RUT inválido.</div>'; return; }
         box.innerHTML = d.exists ? renderExistingEmpresa(d.empresa) : renderNewEmpresa(d.rut);
@@ -7758,7 +7779,7 @@ function handleClick(e) {
       const isFinal = s.event === 'lc_finalizado';
       const body = `✓ ${label}` + (when ? `\n🕓 ${when}` : '') +
         (isFinal ? '\n✅ Operación finalizada · informe disponible' : '');
-      fetch('/api/push', { method:'POST', headers:{'Content-Type':'application/json','X-ACI-Session':_aciSessionToken()},
+      aciFetch('/api/push', { method:'POST', headers:{'Content-Type':'application/json','X-ACI-Session':_aciSessionToken()},
         body: JSON.stringify({ action:'send', opId: op.id, title: op.vessel?.name || op.code || 'Operación',
           body, url:'/cliente', tag: 'aci-op-' + op.id }) }).catch(() => {});
     }
@@ -7783,7 +7804,7 @@ function handleClick(e) {
       const pct = (bl, ch) => (bl && ch) ? ((ch - bl) / bl * 100).toFixed(3) + '%' : '—';
       const body = '📊 Volúmenes publicados\n' + perProd.map(p =>
         `${perProd.length > 1 ? p.label + ' — ' : ''}GSV BL ${n(p.blGsv)} · CL ${n(p.chGsv)} (${pct(p.blGsv, p.chGsv)})`).join('\n');
-      fetch('/api/push', { method:'POST', headers:{'Content-Type':'application/json','X-ACI-Session':_aciSessionToken()},
+      aciFetch('/api/push', { method:'POST', headers:{'Content-Type':'application/json','X-ACI-Session':_aciSessionToken()},
         body: JSON.stringify({ action:'send', opId: op.id, title: op.vessel?.name || op.code || 'Operación',
           body, url:'/cliente', tag: 'aci-vol-' + op.id }) }).catch(() => {});
     }
@@ -7804,7 +7825,7 @@ function handleClick(e) {
     const password = (document.getElementById('new-client-pass')?.value || '').trim();
     const res_el   = document.getElementById('client-create-result');
     if (!org || !name || !email || !password) { if (res_el) res_el.innerHTML = '<span style="color:var(--danger)">Completa empresa, nombre, email y contraseña.</span>'; return; }
-    fetch('/api/clients', { method:'POST', headers:{'Content-Type':'application/json','X-ACI-Session':_aciSessionToken()},
+    aciFetch('/api/clients', { method:'POST', headers:{'Content-Type':'application/json','X-ACI-Session':_aciSessionToken()},
       body: JSON.stringify({action:'create', org, name, email, password}) })
       .then(r => r.json()).then(data => {
         if (data.ok) {
@@ -7826,7 +7847,7 @@ function handleClick(e) {
     const email = el.dataset.email;
     const password = prompt(`Nueva contraseña para ${email}:`);
     if (!password) return;
-    fetch('/api/clients', { method:'POST', headers:{'Content-Type':'application/json','X-ACI-Session':_aciSessionToken()},
+    aciFetch('/api/clients', { method:'POST', headers:{'Content-Type':'application/json','X-ACI-Session':_aciSessionToken()},
       body: JSON.stringify({action:'reset_password', email, password}) })
       .then(r => r.json()).then(data => {
         if (data.ok) { alert('Contraseña actualizada.'); }
@@ -7835,14 +7856,14 @@ function handleClick(e) {
   }
   else if (a === 'client-toggle') {
     const email = el.dataset.email;
-    fetch('/api/clients', { method:'POST', headers:{'Content-Type':'application/json','X-ACI-Session':_aciSessionToken()},
+    aciFetch('/api/clients', { method:'POST', headers:{'Content-Type':'application/json','X-ACI-Session':_aciSessionToken()},
       body: JSON.stringify({action:'toggle', email}) })
       .then(r => r.json()).then(data => { if (data.ok) loadClientsList(); });
   }
   else if (a === 'client-delete') {
     const email = el.dataset.email;
     if (!confirm(`¿Eliminar acceso de ${email}? Esta acción no se puede deshacer.`)) return;
-    fetch('/api/clients', { method:'POST', headers:{'Content-Type':'application/json','X-ACI-Session':_aciSessionToken()},
+    aciFetch('/api/clients', { method:'POST', headers:{'Content-Type':'application/json','X-ACI-Session':_aciSessionToken()},
       body: JSON.stringify({action:'delete', email}) })
       .then(r => r.json()).then(data => { if (data.ok) loadClientsList(); });
   }
@@ -8058,7 +8079,7 @@ function handleClick(e) {
     });
     filled += `El acta formal se genera aparte como documento. Redacta SOLO las OBSERVACIONES DE CONFORMIDAD que se anexarán al acta, en prosa breve:\n1. Señala cualquier punto donde detectes incumplimiento de API MPMS Cap. 17.1 o 17.11, condición que requiera Letter of Protest (LOP), o riesgo de error de medición.\n2. Coherencia de los rates (nave vs terminal) y del equipo de medición elegido.\n3. Documentos que deben estar disponibles antes de iniciar la operación.\nSé conciso y profesional; no repitas la tabla de acuerdos.`;
     el.disabled = true; el.textContent = '⏳ Generando observaciones…';
-    fetch('/api/consultar', {
+    aciFetch('/api/consultar', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-ACI-Session': _aciSessionToken() },
       body: JSON.stringify({ messages: [{ role: 'user', content: filled }] }),
@@ -8113,7 +8134,7 @@ function handleClick(e) {
         msgContent = [...imgBlocks, { type: 'text', text: prompt }];
       }
       try {
-        const res = await fetch('/api/consultar', { method:'POST', headers:{'Content-Type':'application/json','X-ACI-Session':_aciSessionToken()}, body: JSON.stringify({ messages:[{role:'user',content:msgContent}] }) });
+        const res = await aciFetch('/api/consultar', { method:'POST', headers:{'Content-Type':'application/json','X-ACI-Session':_aciSessionToken()}, body: JSON.stringify({ messages:[{role:'user',content:msgContent}] }) });
         const data = await res.json();
         if (data.reply) { op.modules[c.mod].iaAnalysis = data.reply; op.modules[c.mod].iaDate = new Date().toISOString(); saveOp(op); render(); }
         else { el.disabled=false; el.textContent=btnLabel; alert(data.error||'Error.'); }
@@ -8196,7 +8217,7 @@ Observaciones generales del operador: ${nn(modData.notes || ull.notes)}`;
       prompt = `Eres un Inspector Senior de Loss Control de hidrocarburos con expertise en API MPMS, ASTM y normativas MARPOL. Analiza los datos del módulo "${meta.label||modKey}" de la siguiente operación de control de pérdidas y proporciona comentarios técnicos detallados.\n\n${opCtx}\n\nDatos del módulo:\n${modSummary}\n\nProporciona:\n1. Evaluación técnica de los datos ingresados\n2. Puntos de atención o alertas según normas API/ASTM\n3. Observaciones sobre completitud de la información\n4. Recomendaciones específicas para el Loss Control\n\nSé conciso pero técnico. Usa terminología de la industria petrolera.`;
     }
 
-    fetch('/api/consultar', { method:'POST', headers:{'Content-Type':'application/json','X-ACI-Session':_aciSessionToken()},
+    aciFetch('/api/consultar', { method:'POST', headers:{'Content-Type':'application/json','X-ACI-Session':_aciSessionToken()},
       body: JSON.stringify({ messages: [{ role:'user', content: prompt }] }) })
       .then(r=>r.json()).then(res=>{
         if (res.reply) {
@@ -8256,7 +8277,7 @@ ${heightLines || '  (sin datos de tanques)'}
 TERMÓMETROS (verificación de equipos): ${JSON.stringify(term).slice(0, 1500)}`;
     const prompt = `Eres un QPIC / Inspector Senior de Loss Control con 25+ años y dominio total de API MPMS (Cap. 7, 9.1, 10, 11.1, 12, 17.1/17.6/17.9). Realizá un ANÁLISIS INTEGRAL de esta operación completa usando SOLO estos datos (citá cifras; si falta algo, decilo; no inventes).\n\n${data}\n\nEntregá, en secciones numeradas:\n1. CONCILIACIÓN DE CANTIDADES: compará B/L origen vs buque origen vs buque arribo, CON VEF y SIN VEF, en cantidad y %. ¿La pérdida/ganancia neta está dentro de tolerancia (±0.5% referencia)? Distinguí la parte física (contracción térmica) de una posible pérdida real.\n2. CUMPLIMIENTO DEL VEF (API 17.9): ¿el VEF es válido (≥5 viajes calificantes, banda ±0.3%, sin gross error, sin alijes)? ¿El buque cumple 17.9? Efecto del VEF en el cierre.\n3. TEMPERATURAS: coherencia entre temp de carga, temp al arribo y temp de medición, y con el agua/ambiente de cada puerto. Estimá la contracción esperada por el ΔT del viaje y su magnitud en volumen.\n4. ALTURAS Y MEDICIÓN: compará alturas y temperaturas por tanque origen→arribo; señalá anomalías.\n5. TERMÓMETROS: analizá la comparativa/verificación de termómetros (tolerancia ≤0.5°F entre equipos, Cap. 7). ¿Un sesgo de temperatura podría explicar parte del diferencial? Cuantificá aprox.\n6. ERRORES SISTEMÁTICOS según norma y su dirección.\n7. VERIFICACIÓN DEL B/L: ¿está correctamente ejecutado y consistente?\n8. DICTAMEN Y ACCIONES: LOP, VSRR, notas al cliente. Sé específico y numérico. Prohibido responder en genérico.`;
     el.disabled = true; el.textContent = '⏳ Generando análisis integral…';
-    fetch('/api/consultar', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-ACI-Session': _aciSessionToken() }, body: JSON.stringify({ messages: [{ role: 'user', content: prompt }] }) })
+    aciFetch('/api/consultar', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-ACI-Session': _aciSessionToken() }, body: JSON.stringify({ messages: [{ role: 'user', content: prompt }] }) })
       .then(async r => {
         const txt = await r.text();
         let res; try { res = JSON.parse(txt); } catch {
@@ -8377,7 +8398,23 @@ function handleChange(e) {
   const el = e.target;
   const a = el.dataset.action;
   if (!a) return;
-  if (a === 'save-field') saveField(el.dataset.ctx, el.dataset.field, el.value);
+  if (ACI_NOM_PILOT && a === 'aci-pilot-module') {
+    state.modalData.pilotModules=Object.fromEntries([...document.querySelectorAll('[data-action="aci-pilot-module"]')].map(x=>[x.dataset.key,x.checked]));
+  }
+  else if (ACI_NOM_PILOT && a === 'aci-pilot-audit') {
+    const ctx=decodeCtx(el.dataset.ctx), ref=getModuleRef(ctx);
+    if(!ref||ctx.mod!=='auditoria-piloto'||!ACI_PILOT_AUDIT.some(([k])=>k===el.dataset.id)||!['result','evidence','action'].includes(el.dataset.field))return;
+    ref.data.answers??={}; const row=ref.data.answers[el.dataset.id]??={};
+    row[el.dataset.field]=el.value.slice(0,500);ref.save();
+  }
+  else if (ACI_NOM_PILOT && a === 'aci-origin-register') {
+    const ctx=decodeCtx(el.dataset.ctx),ref=getModuleRef(ctx);if(!ref||ctx.mod!=='datos-origen')return;
+    ref.data.pilotDocs??=[];
+    const kind=document.getElementById('aci-origin-type')?.value||'Otro';
+    for(const f of el.files||[]) if(/\.(pdf|xlsx?|csv)$/i.test(f.name)&&ref.data.pilotDocs.length<25&&!ref.data.pilotDocs.some(x=>x.name===f.name&&x.kind===kind))ref.data.pilotDocs.push({kind,name:f.name.slice(0,180)});
+    ref.save();renderKeepScroll();
+  }
+  else if (a === 'save-field') saveField(el.dataset.ctx, el.dataset.field, el.value);
   else if (a === 'alertas-select-op') { state.alertasOpId = el.value; render(); }
   else if (a === 'alertas-tolerance') { const c = decodeCtx(el.dataset.ctx); const op = getOp(c.opId); if (op) { op.tracking = op.tracking || { hitos:{} }; op.tracking.tolerance = el.value; saveOp(op); renderKeepScroll(); } }
   else if (a === 'slot-time') { const c = decodeCtx(el.dataset.ctx); const op = getOp(c.opId); if (op) { const s = _slot(op, parseInt(el.dataset.idx)); s.ts = el.value; saveOp(op); /* sin re-render: no interrumpe la escritura */ } }
@@ -8701,8 +8738,20 @@ function handleModalNext() {
     return;
   }
 
-  // Generate code
-  d.code = nextCode(d.country);
+  if (ACI_NOM_PILOT) {
+    try {
+      for(const field of ['vesselName','voyage','imo','port','terminal','inspectionCompany'])aciPilotPlain(d[field]);
+      for(const c of d.clients)aciPilotPlain(c.ref,60);
+      for(const p of d.products)aciPilotPlain(p.crudeName,65);
+    } catch(e) {alert(e.message);return}
+    d.opType='vef-arribo';
+    const duplicate = aciPilotMatchOp(loadOps(),d.clients);
+    if(duplicate){alert('Ya existe una operación para esa referencia de este cliente: '+duplicate.code+'.');return}
+    d.code = 'Se asigna al guardar';
+  } else {
+    // Generate code (existing manual flow)
+    d.code = nextCode(d.country);
+  }
   state.modal = 'new-op-2';
   render();
 }
@@ -8811,6 +8860,18 @@ function handleModalCreate() {
   if (!d.opType) { alert('Seleccione el tipo de operación o "Armar desde cero".'); return; }
 
   let op;
+  let pilotPreset;
+  if(ACI_NOM_PILOT) {
+    try {
+      const duplicate=aciPilotMatchOp(loadOps(),d.clients||[]);
+      if(duplicate)throw new Error('La referencia externa ya existe: '+duplicate.code+'.');
+      pilotPreset=aciPilotPreset();
+      d.code='DEMO-'+nextCode(d.country);
+      if(pilotPreset.modules['ullage-arribo'])Object.assign(pilotPreset.modules['ullage-arribo'].header,{
+        vessel:d.vesselName,voyage:d.voyage||'',terminal:d.terminal||'',port:d.port,ourRef:d.code,yourRef:d.clients[0]?.ref||'',product:d.crudeName||''
+      });
+    } catch(e) {alert(e.message);return}
+  }
   if (d.opType === 'custom') {
     // Operación modular personalizada: empieza con Origen + Summary
     op = {
@@ -8834,7 +8895,7 @@ function handleModalCreate() {
       alijos: [],
     };
   } else {
-    const presetModules = buildPresetModules(d.opType);
+    const presetModules = pilotPreset || buildPresetModules(d.opType);
     // Remove optional modules if unchecked
     const optionals = ['discharge-record', 'termometros'];
     optionals.forEach(k => {
@@ -8861,6 +8922,7 @@ function handleModalCreate() {
     };
   }
 
+  if(ACI_NOM_PILOT && d.nomPilot)op.pilotNomination={scope:d.nomPilot.scope,status:'received_draft',externalRef:d.clients[0]?.ref||''};
   saveOp(op);
   state.modal = null;
   state.view = 'op';
@@ -9068,9 +9130,9 @@ function deleteOp(id) {
   if (!confirm('¿Eliminar esta operación? Esta acción no se puede deshacer.')) return;
   // local
   const ops = loadOps().filter(o => o.id !== id);
-  try { localStorage.setItem('aci_ops', JSON.stringify(ops)); } catch(_){}
+  try { localStorage.setItem(ACI_OPS_KEY, JSON.stringify(ops)); } catch(_){}
   // servidor: borrado por operación
-  fetch('/api/ops?id=' + encodeURIComponent(id), {
+  aciFetch('/api/ops?id=' + encodeURIComponent(id), {
     method: 'DELETE', headers: { 'X-ACI-Session': _aciSessionToken() }
   }).catch(() => {});
   state.view = 'home';
@@ -9105,8 +9167,13 @@ function editOp(id) {
 // Carga las empresas (por RUT) para el selector de clientes del wizard y
 // re-renderiza los bloques de cliente. Usado por "Nueva operación" y "Editar".
 function loadModalEmpresas() {
+  if(ACI_NOM_PILOT) {
+    state.modalData.empresas=[{id:'aci-pilot-client',razon_social:'Cliente de prueba',rut:'DEMO'}];
+    render();
+    return;
+  }
   const tok = _aciSessionToken();
-  fetch('/api/empresas' + (tok ? '?_t='+encodeURIComponent(tok) : ''), { headers: tok ? {'X-ACI-Session': tok} : {} })
+  aciFetch('/api/empresas' + (tok ? '?_t='+encodeURIComponent(tok) : ''), { headers: tok ? {'X-ACI-Session': tok} : {} })
     .then(r => r.ok ? r.json() : {}).then(data => {
       if (!state.modalData) return;
       state.modalData.empresas = Object.values(data.empresas || {})
@@ -9145,5 +9212,147 @@ function startIdleTimer() {
   resetIdleTimer();
 }
 
+// ===== PILOTO NOMINACIÓN (aislado, sin correo ni servidor) =====
+const ACI_PILOT_FIELDS = Object.freeze([
+  ['ullage-arribo','Ullage al arribo'], ['vef-comparativo','VEF comparativo'],
+  ['time-log','Time Log'], ['certificado-piloto','Certificado ligado al ullage'],
+  ['auditoria-piloto','Auditoría ACI'], ['var-175','VAR'],
+  ['discharge-record','Rate de descarga / Pumping Log']
+]);
+const ACI_PILOT_AUDIT = [
+  ['preparacion','¿Confirmó alcance, instrucciones y documentación antes de medir?'],
+  ['metodo','¿Dejó trazables el equipo, método y punto de referencia?'],
+  ['repetibilidad','¿Contrastó lecturas discordantes antes de cerrar?'],
+  ['temperatura','¿Registró temperatura y agua con evidencia por tanque?'],
+  ['calculo','¿Se reconstruyen base, factores y cantidades desde los datos de campo?'],
+  ['reaccion','¿Investigó y comunicó las diferencias antes de cerrar?'],
+  ['custodia','¿Conservó registros originales y dejó trazabilidad de las correcciones?'],
+];
+const ACI_PILOT_SAMPLE = 'Buque: Buque Prueba ACI\nPaís: Chile\nPuerto: San Vicente\nCliente: Cliente de prueba\nReferencia: DEMO-001\nProductos: Crudo Prueba A; Crudo Prueba B\nAlcance: Arribo con VEF';
+function aciPilotPlain(input, limit=100) {
+  const s=String(input??'').trim();
+  if (s.length>limit || /[<>&"'\\\x00-\x1f]/.test(s)) throw new Error('Revisa los caracteres y la longitud de los campos importados.');
+  return s;
+}
+function aciPilotEsc(input) {
+  return String(input??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
+}
+function aciPilotParse(text) {
+  if (typeof text!=='string' || text.length>12000) throw new Error('Pega sólo el texto de una nominación (máx. 12.000 caracteres).');
+  const key=x=>x.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim();
+  const fields=Object.create(null);
+  for (const line of text.split(/\r?\n/)) {
+    const m=line.match(/^\s*([^:]{1,45}):(.+)$/u); if(!m)continue;
+    const k=key(m[1]);
+    if(!['buque','vessel','viaje','voyage','imo','omi','puerto','port','terminal','cliente','client','referencia','ref','pais','country','productos','producto','alcance','scope'].includes(k))continue;
+    const value=aciPilotPlain(m[2],200);
+    if(fields[k] && fields[k]!==value)throw new Error('Hay dos valores distintos para '+k+'. Confírmalo antes de importar.');
+    fields[k]=value;
+  }
+  const get=(...keys)=>{
+    const arr=[...new Set(keys.map(k=>fields[k]).filter(Boolean))];
+    if(arr.length>1)throw new Error('Dos campos equivalentes tienen valores distintos. Revisa '+keys[0]+'.');
+    return arr[0]||'';
+  };
+  const country=get('pais','country'),imo=get('imo','omi');
+  if(imo && !/^\d{7}$/.test(imo))throw new Error('El OMI debe tener siete dígitos o quedar sin informar.');
+  const products=get('productos','producto').split(';').map(x=>aciPilotPlain(x,65)).filter(Boolean);
+  if(products.length>8)throw new Error('Importa un máximo de ocho productos por expediente.');
+  const vesselName=aciPilotPlain(get('buque','vessel'));
+  if(!vesselName)throw new Error('No encontré el nombre del buque. Usa una línea «Buque: …» o continúa manualmente.');
+  return {
+    vesselName, voyage:aciPilotPlain(get('viaje','voyage'),35), imo,
+    country:Object.keys(COUNTRY_PREFIXES).find(k=>key(k)===key(country)||key(COUNTRY_PREFIXES[k].label)===key(country))||'',
+    port:aciPilotPlain(get('puerto','port')),terminal:aciPilotPlain(get('terminal')),
+    clientHint:aciPilotPlain(get('cliente','client')),ref:aciPilotPlain(get('referencia','ref'),60),
+    scope:aciPilotPlain(get('alcance','scope'),140),products
+  };
+}
+function aciPilotMatchOp(ops, clients) {
+  const norm=x=>String(x??'').trim().toLowerCase();
+  return (ops||[]).find(o=>(o.clients||[]).some(c=>clients.some(n=>n.empresa_id&&n.empresa_id===c.empresa_id&&norm(n.ref)&&norm(n.ref)===norm(c.ref))));
+}
+function aciPilotIntakePanel(d) {
+  const esc=aciPilotEsc;
+  return '<details class="card" '+(d.nomPilot?'open':'')+'><summary class="card-title">Precargar desde nominación · piloto</summary>'+
+    '<p>Prueba aislada. Usa sólo un ejemplo ficticio o anonimizado. Pega líneas como Buque, Puerto, Cliente, Referencia, Productos y Alcance. No se consulta ni se envía correo.</p>'+
+    '<textarea class="field-input" id="aci-nom-paste" rows="5" aria-label="Texto de la nominación" placeholder="Buque: …">'+esc(d.nomText)+'</textarea>'+
+    '<button class="btn btn-secondary btn-sm" data-action="aci-nom-sample">Cargar ejemplo ficticio</button> '+
+    '<button class="btn btn-primary btn-sm" data-action="aci-nom-parse">Precargar datos</button>'+
+    '<p id="aci-nom-status" role="status">'+(d.nomPilot?'Confirma empresa, tipo de producto y datos faltantes. Alcance indicado: '+esc(d.nomPilot.scope||'pendiente'):'La referencia se asigna al crear la operación de prueba.')+'</p></details>';
+}
+function aciPilotApplyNomination() {
+  const el=document.getElementById('aci-nom-paste'), status=document.getElementById('aci-nom-status');
+  if(!el||!status||!ACI_NOM_PILOT)return;
+  try {
+    const n=aciPilotParse(el.value),d=state.modalData;
+    const candidate=(d.empresas||[]).filter(c=>String(c.razon_social||'').toLowerCase()===n.clientHint.toLowerCase());
+    const prior=d.clients||[];
+    d.nomText=el.value;
+    d.nomPilot=n;
+    d.country=n.country; d.vesselName=n.vesselName;d.voyage=n.voyage;d.imo=n.imo;d.port=n.port;d.terminal=n.terminal;
+    d.products=n.products.map(crudeName=>({type:'',crudeName}));
+    d.clients=[{name:'',empresa_id:candidate.length===1?candidate[0].id:'',ref:n.ref},...prior.slice(1)];
+    render();
+  } catch(err) {status.textContent=err.message;}
+}
+function aciPilotModuleSelection(d) {
+  const selected=d.pilotModules??Object.fromEntries(ACI_PILOT_FIELDS.map(([k])=>[k,k!=='discharge-record']));
+  return '<div class="card"><div class="card-title">Elegí los módulos según lo nominado</div>'+
+    '<p>Origen y Preinforme se incluyen. El certificado requiere Ullage al arribo.</p>'+
+    (d.nomPilot ? '<p>Acuse sin enviar: se confirma recepción, con alcance «'+aciPilotEsc(d.nomPilot.scope||'por aclarar')+'». El piloto no acepta el servicio ni contacta al cliente.</p>' : '')+
+    ACI_PILOT_FIELDS.map(([k,label])=>'<label style="display:block;margin:8px 0"><input type="checkbox" data-action="aci-pilot-module" data-key="'+k+'" '+(selected[k]?'checked':'')+'> '+label+'</label>').join('')+'</div>';
+}
+function aciPilotPreset() {
+  const moduleOrder=['datos-origen',...ACI_PILOT_FIELDS.filter(([k])=>document.querySelector('[data-key="'+k+'"]')?.checked).map(([k])=>k),'preinforme-piloto'];
+  if(moduleOrder.includes('certificado-piloto')&&!moduleOrder.includes('ullage-arribo'))throw new Error('Selecciona Ullage al arribo para generar un certificado.');
+  return {moduleOrder,modules:Object.fromEntries(moduleOrder.map(k=>[k,initModuleInstance(k)])),alijos:[]};
+}
+function aciPilotCertificateRows(op) {
+  const d=op.modules?.['ullage-arribo'];
+  const products=op.products?.length?op.products:[op.product||{}];
+  if(!d)return [];
+  const number=x=>/^\d+(?:\.\d+)?$/.test(String(x??'').trim())&&Number.isFinite(Number(x))?Number(x):null;
+  return products.map((p,i)=>{
+    const item=i===(d._activeProdIdx||0)?d:d._prodStore?.[i]||{};
+    const gsv=number(item.summary?.gsv60),nsv=number(item.totals?.nsv);
+    return {product:p.crudeName||p.type||'Producto '+(i+1),gsv:gsv>0?gsv:null,nsv:gsv>0&&nsv!==null&&nsv<=gsv?nsv:null};
+  });
+}
+function aciPilotCertPanel(op) {
+  const rows=aciPilotCertificateRows(op);
+  return '<div class="card"><div class="card-title">Certificado de cantidad · borrador</div>'+
+    '<p>Toma las cifras guardadas del Ullage al Arribo. No vuelve a aplicar el VEF, no calcula NSV faltante y no emite un certificado oficial. Verifica el reporte de medición antes de usar los valores.</p>'+
+    (rows.length?'<table class="data-table"><thead><tr><th>Producto</th><th>GSV bbl 60 °F</th><th>NSV bbl 60 °F</th></tr></thead><tbody>'+
+    rows.map(r=>'<tr><td>'+aciPilotEsc(r.product)+'</td><td>'+(r.gsv===null?'Pendiente':fmt(r.gsv))+'</td><td>'+(r.nsv===null?'Pendiente':fmt(r.nsv))+'</td></tr>').join('')+'</tbody></table>':'<p>Falta el módulo de Ullage al Arribo.</p>')+'</div>';
+}
+function aciPilotAuditPanel(d,ctx) {
+  return '<div class="card"><div class="card-title">Auditoría del inspector · ACI LATAM</div><p>Audita el proceso observado. Falta de acceso no es incumplimiento. Un hallazgo exige evidencia y acción.</p>'+
+  ACI_PILOT_AUDIT.map(([k,q])=>{const a=d.answers?.[k]||{}; const opts=[['','Pendiente'],['ok','Conforme observado'],['finding','Hallazgo por sustentar'],['limited','No observado / acceso limitado'],['na','No aplica']];
+    const attrs=(f)=>' data-action="aci-pilot-audit" data-ctx="'+ctx+'" data-id="'+k+'" data-field="'+f+'"';
+    return '<fieldset class="card"><legend>'+q+'</legend><div class="form-row form-row-3"><label>Resultado<select class="field-select"'+attrs('result')+'>'+opts.map(([v,l])=>'<option value="'+v+'" '+(a.result===v?'selected':'')+'>'+l+'</option>').join('')+'</select></label><label>Evidencia o limitación<input class="field-input" maxlength="500"'+attrs('evidence')+' value="'+aciPilotEsc(a.evidence)+'"></label><label>Acción / responsable<input class="field-input" maxlength="500"'+attrs('action')+' value="'+aciPilotEsc(a.action)+'"></label></div></fieldset>';}).join('')+'</div>';
+}
+function aciPilotOriginPanel(d,ctx) {
+  return '<div class="card"><div class="card-title">Registro de documentos de origen · piloto</div><p>Registra el tipo y nombre de la fuente. Sólo se guarda el registro, no el archivo. OCR de documentos nuevos pendiente de conexión; no se rellenan valores sin revisión.</p>'+
+    '<select id="aci-origin-type" class="field-select" aria-label="Tipo de evidencia"><option>B/L</option><option>Ullage de origen</option><option>VEF</option><option>Tierra</option><option>Otro</option></select> '+
+    '<input type="file" accept=".pdf,.xlsx,.xls,.csv" multiple data-action="aci-origin-register" data-ctx="'+ctx+'" aria-label="Registrar archivos de origen">'+
+    '<ul>'+(d.pilotDocs||[]).map(f=>'<li>'+aciPilotEsc(f.kind)+' · '+aciPilotEsc(f.name)+' · pendiente de extracción / cotejo</li>').join('')+'</ul></div>';
+}
+function aciPilotPreReport(op) {
+  const audit=op.modules?.['auditoria-piloto']?.answers||{};
+  const checklist=ACI_PILOT_AUDIT.map(([k,q])=>{
+    const a=audit[k]||{},e=a.evidence?.trim(),action=a.action?.trim();
+    const state=a.result==='finding'?(e&&action?'Hallazgo documentado':'Hallazgo por sustentar'):a.result==='limited'?'No observado / acceso limitado':a.result==='ok'?(e?'Conforme observado':'Pendiente de evidencia'):a.result==='na'?(e?'No aplica':'Pendiente de justificación'):'Pendiente';
+    return '<li>'+q+' <strong>'+state+'</strong>'+(e?' · '+aciPilotEsc(e):'')+(action?' · '+aciPilotEsc(action):'')+'</li>';
+  }).join('');
+  const d=op.modules?.['datos-origen']||{};
+  const quantities=(op.products||[op.product]).map((p,i)=>{
+    const bl=d[i===0?'bl':'bl'+i]||{}; const num=String(bl.gsv??'');
+    return '<li>'+aciPilotEsc(p?.crudeName||p?.type||'Producto')+': B/L GSV bbl a 60 °F '+(/^\d+(?:\.\d+)?$/.test(num)?aciPilotEsc(num):'pendiente')+'</li>';}).join('');
+  return '<div class="card"><div class="card-title">Preinforme interno · '+aciPilotEsc(op.code)+'</div><p>Origen: confirmar si la cifra del B/L procede de tierra, buque o STS antes de interpretar diferencias. Arribo: revisar mediciones, temperaturas y agua por tanque antes de concluir pérdida.</p><ul>'+quantities+'</ul><p>VAR '+(op.modules?.['var-175']?'habilitado en su módulo.':'no seleccionado.')+'</p>'+
+  (op.modules?.['auditoria-piloto']?'<h3>Auditoría</h3><ol>'+checklist+'</ol>':'<p>Auditoría no seleccionada.</p>')+'</div>'+
+  (op.modules?.['certificado-piloto']?aciPilotCertPanel(op):'');
+}
+
 // ===== INIT =====
-syncFromServer().then(() => { render(); initEvents(); startIdleTimer(); });
+syncFromServer().then(() => { render(); initEvents(); if (!ACI_NOM_PILOT) startIdleTimer(); });
